@@ -52,6 +52,21 @@ function DataTable({ columns, children }) {
   return <div className="table-wrap"><table><thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{children}</tbody></table></div>;
 }
 
+function specialRequestImageSource(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  if (/^data:image\//i.test(text)) return text;
+  const base64 = (text.includes(',') ? text.slice(text.indexOf(',') + 1) : text).replace(/\s/g, '');
+  let mime = 'image/jpeg';
+  try {
+    const header = atob(base64.slice(0, 40));
+    if (header.startsWith('\x89PNG\r\n\x1a\n')) mime = 'image/png';
+    else if (header.startsWith('GIF8')) mime = 'image/gif';
+    else if (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') mime = 'image/webp';
+  } catch { /* JPEG is the common phone photo format. */ }
+  return `data:${mime};base64,${base64}`;
+}
+
 const defaultApiUrl = import.meta.env.VITE_API_BASE_URL || 'https://api-indol-five-31.vercel.app';
 
 export default function App() {
@@ -376,6 +391,7 @@ function RequestCards({ items, onAnswer }) {
   return <div className="map-list">{items.map((item) => <article className="panel" key={item.id}>
     <div className="section-head card-heading"><h2>{item.description || 'Coleta especial'}</h2><span className="badge">{item.status}</span></div>
     <p className="muted">{item.citizen_name} · {item.phone} · {item.address}</p><p>{item.response || 'Sem resposta registrada'}</p>
+    {item.image_data && <a className="request-photo-link" href={specialRequestImageSource(item.image_data)} target="_blank" rel="noreferrer"><img className="request-photo" src={specialRequestImageSource(item.image_data)} alt="Foto anexada pelo solicitante" /></a>}
     {onAnswer && <ActionButton onClick={() => onAnswer(item)}>Atualizar solicitação</ActionButton>}
   </article>)}</div>;
 }
@@ -488,6 +504,7 @@ function EditorDialog({ dialog, users, onClose, onSubmit }) {
         </div>}
         {dialog.kind === 'request' && <div className="form-grid">
           <p className="muted wide">Solicitante: {item.citizen_name} · {item.address}</p>
+          {item.image_data && <div className="wide request-photo-detail"><strong>Foto anexada pelo solicitante</strong><a className="request-photo-link" href={specialRequestImageSource(item.image_data)} target="_blank" rel="noreferrer"><img className="request-photo" src={specialRequestImageSource(item.image_data)} alt="Foto anexada pelo solicitante" /></a></div>}
           <label>Situação<select name="status" defaultValue={item.status}><option value="recebida">Recebida</option><option value="em_analise">Em análise</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option></select></label>
           <Field label="Agendamento" name="agendada_para" defaultValue={item.scheduled_for} />
           <label className="wide">Resposta ao cidadão<textarea name="resposta" defaultValue={item.response || ''} /></label>
