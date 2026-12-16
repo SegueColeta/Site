@@ -1,7 +1,30 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import L from 'leaflet';
 import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet';
 import { apiRequest } from './api.js';
+
+let notificationAudioContext;
+function playNotificationSound() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    notificationAudioContext ||= new AudioContextClass();
+    if (notificationAudioContext.state === 'suspended') notificationAudioContext.resume();
+    const oscillator = notificationAudioContext.createOscillator();
+    const gain = notificationAudioContext.createGain();
+    const now = notificationAudioContext.currentTime;
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(880, now);
+    oscillator.frequency.setValueAtTime(660, now + 0.12);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.12, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    oscillator.connect(gain);
+    gain.connect(notificationAudioContext.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.3);
+  } catch { /* Audio may be locked until the user enables it. */ }
+}
 
 const views = [
   ['overview', '◫', 'Visão geral'],
@@ -43,6 +66,8 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [dialog, setDialog] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('segue_sound') !== 'false');
+  const supportIdsRef = useRef(null);
 
   const request = useCallback((path, method = 'GET', body, authToken = token, baseUrl = apiUrl) =>
     apiRequest(baseUrl, authToken, path, method, body), [apiUrl, token]);
@@ -55,6 +80,7 @@ export default function App() {
       const [users, routes, requests, notices, support] = await Promise.all([
         request('/users'), request('/routes'), request('/special-collections'), request('/notifications'), request('/support/messages'),
       ]);
+      supportIdsRef.current = new Set(support.map((item) => String(item.id)));
       setData({ users, routes, requests, notices, support });
     } catch (error) {
       setMessage(error.message);
@@ -80,16 +106,23 @@ export default function App() {
 
   useEffect(() => { loadData(); }, [loadData]);
   const loadSupport = useCallback(async () => {
-    if (!token || view !== 'support') return;
-    try { const support = await request('/support/messages'); setData((current) => ({ ...current, support })); }
-    catch (error) { setMessage(error.message); }
-  }, [request, token, view]);
+    if (!token) return;
+    try {
+      const support = await request('/support/messages');
+      const previous = supportIdsRef.current;
+      const incoming = previous !== null && support.some((item) =>
+        item.sender_role !== 'adm' && !previous.has(String(item.id)));
+      if (incoming && soundEnabled) playNotificationSound();
+      supportIdsRef.current = new Set(support.map((item) => String(item.id)));
+      setData((current) => ({ ...current, support }));
+    } catch (error) { setMessage(error.message); }
+  }, [request, token, soundEnabled]);
   useEffect(() => {
-    if (view !== 'support' || !token) return undefined;
+    if (!token) return undefined;
     loadSupport();
-    const timer = window.setInterval(loadSupport, 5000);
+    const timer = window.setInterval(loadSupport, 10000);
     return () => window.clearInterval(timer);
-  }, [loadSupport, token, view]);
+  }, [loadSupport, token]);
   useEffect(() => {
     if (view !== 'tracking' || !token) return undefined;
     loadLocations();
@@ -143,7 +176,7 @@ export default function App() {
       if (dialog.kind === 'user') {
         const values = {
           nome: fields.nome.trim(), email: fields.email.trim(), cpf: fields.cpf.replace(/\D/g, ''),
-          telefone: fields.telefone.trim(), endereco: fields.endereco.trim(),
+          telefone: fields.telefone.trim(), endereco: fields.endereco.trim(), cep: fields.cep.replace(/\D/g, ''), numero: fields.numero.trim(),
           caminhao: (fields.caminhao || '').trim(), tipo: fields.tipo,
         };
         if (fields.senha) values.senha = fields.senha;
@@ -184,7 +217,7 @@ export default function App() {
   async function saveProfile(event) {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
-    const values = { nome: fields.nome.trim(), email: fields.email.trim(), cpf: fields.cpf.replace(/\D/g, ''), telefone: fields.telefone.trim(), endereco: fields.endereco.trim() };
+    const values = { nome: fields.nome.trim(), email: fields.email.trim(), cpf: fields.cpf.replace(/\D/g, ''), telefone: fields.telefone.trim(), cep: fields.cep.replace(/\D/g, ''), numero: fields.numero.trim(), endereco: fields.endereco.trim() };
     if (fields.caminhao !== undefined) values.caminhao = fields.caminhao.trim();
     if (fields.senha) values.senha = fields.senha;
     try {
@@ -229,7 +262,15 @@ export default function App() {
       <main className="content">
         <header>
           <div><p className="eyebrow">SEGUE COLETA / ADMIN</p><h1>{pageTitle}</h1></div>
-          <button className="icon-button" title="Atualizar" onClick={() => { loadData(); if (view === 'tracking') loadLocations(); }}>↻</button>
+          <div className="header-actions">
+            <button className="icon-button" title={soundEnabled ? 'Desativar som' : 'Ativar som'} aria-label={soundEnabled ? 'Desativar som' : 'Ativar som'} onClick={() => {
+              const enabled = !soundEnabled;
+              setSoundEnabled(enabled);
+              localStorage.setItem('segue_sound', String(enabled));
+              if (enabled) playNotificationSound();
+            }}>{soundEnabled ? '\u{1F514}' : '\u{1F515}'}</button>
+            <button className="icon-button" title="Atualizar" onClick={() => { loadData(); if (view === 'tracking') loadLocations(); }}>↻</button>
+          </div>
         </header>
         {message && <div id="message" role="status">{message}</div>}
         {loading && <div className="loading">Atualizando dados…</div>}
@@ -437,7 +478,9 @@ function EditorDialog({ dialog, users, onClose, onSubmit }) {
           <Field label="E-mail" name="email" type="email" defaultValue={item?.email} required />
           <Field label="CPF" name="cpf" inputMode="numeric" defaultValue={item?.cpf} required />
           <Field label="Telefone" name="telefone" defaultValue={item?.telefone} />
-          <Field className="wide" label="Endereco" name="endereco" defaultValue={item?.endereco} />
+          <Field label="CEP" name="cep" inputMode="numeric" defaultValue={item?.cep} />
+          <Field label="Numero da casa" name="numero" defaultValue={item?.numero} />
+          <Field className="wide" label="Endereco (rua e bairro)" name="endereco" defaultValue={item?.endereco} />
           {(dialog.role === 'motorista' || item?.tipo === 'motorista') && <Field label="Veiculo" name="caminhao" defaultValue={item?.caminhao} />}
           <Field className="wide" label={item ? 'Nova senha (opcional)' : 'Senha (minimo 8 caracteres)'} name="senha" type="password" required={!item} minLength={8} />
           <label>Perfil<select name="tipo" defaultValue={item?.tipo || dialog.role || 'usuario'}><option value="usuario">Cidadao</option>{(dialog.role === 'motorista' || item?.tipo === 'motorista') && <option value="motorista">Motorista</option>}<option value="adm">Administrador</option></select></label>
@@ -473,7 +516,9 @@ function ProfileDialog({ user, onClose, onLogout, onSubmit }) {
           <Field label="E-mail" name="email" type="email" defaultValue={user.email} required />
           <Field label="CPF" name="cpf" defaultValue={user.cpf} />
           <Field label="Telefone" name="telefone" defaultValue={user.telefone} />
-          <Field label="Endereco" name="endereco" defaultValue={user.endereco} />
+          <Field label="CEP" name="cep" defaultValue={user.cep} />
+          <Field label="Numero da casa" name="numero" defaultValue={user.numero} />
+          <Field className="wide" label="Endereco (rua e bairro)" name="endereco" defaultValue={user.endereco} />
           {user.tipo === 'motorista' && <Field className="wide" label="Veiculo" name="caminhao" defaultValue={user.caminhao} />}
           <Field className="wide" label="Alterar senha (opcional)" name="senha" type="password" minLength={8} />
         </div>
