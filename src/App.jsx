@@ -8,6 +8,7 @@ const views = [
   ['routes', '⌁', 'Rotas'],
   ['drivers', '♧', 'Motoristas'],
   ['access', '⚿', 'Acessos'],
+  ['support', '\u2709', 'Suporte'],
   ['requests', '▣', 'Coletas especiais'],
   ['notices', '◉', 'Avisos'],
   ['tracking', '⌖', 'Acompanhamento'],
@@ -28,18 +29,14 @@ function DataTable({ columns, children }) {
   return <div className="table-wrap"><table><thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{children}</tbody></table></div>;
 }
 
-const defaultApiUrl = window.location.hostname.endsWith('.trycloudflare.com')
-  ? window.location.origin
-  : (import.meta.env.VITE_API_BASE_URL || 'https://api-indol-five-31.vercel.app');
+const defaultApiUrl = import.meta.env.VITE_API_BASE_URL || 'https://api-indol-five-31.vercel.app';
 
 export default function App() {
-  const [apiUrl, setApiUrl] = useState(() => window.location.hostname.endsWith('.trycloudflare.com')
-    ? window.location.origin
-    : (localStorage.getItem('segue_api') || defaultApiUrl));
+  const [apiUrl, setApiUrl] = useState(defaultApiUrl);
   const [token, setToken] = useState(() => localStorage.getItem('segue_token') || '');
   const [user, setUser] = useState(readStoredUser);
   const [view, setView] = useState('overview');
-  const [data, setData] = useState({ users: [], routes: [], requests: [], notices: [] });
+  const [data, setData] = useState({ users: [], routes: [], requests: [], notices: [], support: [] });
   const [locations, setLocations] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
@@ -55,10 +52,10 @@ export default function App() {
     setLoading(true);
     setMessage('');
     try {
-      const [users, routes, requests, notices] = await Promise.all([
-        request('/users'), request('/routes'), request('/special-collections'), request('/notifications'),
+      const [users, routes, requests, notices, support] = await Promise.all([
+        request('/users'), request('/routes'), request('/special-collections'), request('/notifications'), request('/support/messages'),
       ]);
-      setData({ users, routes, requests, notices });
+      setData({ users, routes, requests, notices, support });
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -72,7 +69,7 @@ export default function App() {
       const active = await request('/locations/active');
       const withTracks = await Promise.all(active.map(async (run) => ({
         ...run,
-        history: await request(`/locations/history/${run.run_id}`),
+        history: run.run_id ? await request(`/locations/history/${run.run_id}`) : [],
       })));
       setLocations(withTracks);
     }
@@ -80,6 +77,17 @@ export default function App() {
   }, [request, token, view]);
 
   useEffect(() => { loadData(); }, [loadData]);
+  const loadSupport = useCallback(async () => {
+    if (!token || view !== 'support') return;
+    try { const support = await request('/support/messages'); setData((current) => ({ ...current, support })); }
+    catch (error) { setMessage(error.message); }
+  }, [request, token, view]);
+  useEffect(() => {
+    if (view !== 'support' || !token) return undefined;
+    loadSupport();
+    const timer = window.setInterval(loadSupport, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadSupport, token, view]);
   useEffect(() => {
     if (view !== 'tracking' || !token) return undefined;
     loadLocations();
@@ -114,7 +122,7 @@ export default function App() {
     setToken('');
     setUser(null);
     setProfileOpen(false);
-    setData({ users: [], routes: [], requests: [], notices: [] });
+    setData({ users: [], routes: [], requests: [], notices: [], support: [] });
     setLocations([]);
   }
 
@@ -132,8 +140,9 @@ export default function App() {
     try {
       if (dialog.kind === 'user') {
         const values = {
-          nome: fields.nome.trim(), email: fields.email.trim(), telefone: fields.telefone.trim(),
-          caminhao: fields.caminhao.trim(), tipo: fields.tipo,
+          nome: fields.nome.trim(), email: fields.email.trim(), cpf: fields.cpf.replace(/\D/g, ''),
+          telefone: fields.telefone.trim(), endereco: fields.endereco.trim(),
+          caminhao: (fields.caminhao || '').trim(), tipo: fields.tipo,
         };
         if (fields.senha) values.senha = fields.senha;
         if (dialog.item) {
@@ -159,12 +168,29 @@ export default function App() {
       } else if (dialog.kind === 'notice') {
         await request('/notifications', 'POST', { titulo: fields.titulo.trim(), mensagem: fields.mensagem.trim() });
       }
+      else if (dialog.kind === 'support') {
+        await request('/support/messages', 'POST', { mensagem: fields.mensagem.trim(), usuario_id: Number(fields.usuario_id) });
+      }
       setDialog(null);
       await loadData();
       if (view === 'tracking') await loadLocations();
     } catch (error) {
       setMessage(error.message);
     }
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const values = { nome: fields.nome.trim(), email: fields.email.trim(), cpf: fields.cpf.replace(/\D/g, ''), telefone: fields.telefone.trim(), endereco: fields.endereco.trim() };
+    if (fields.caminhao !== undefined) values.caminhao = fields.caminhao.trim();
+    if (fields.senha) values.senha = fields.senha;
+    try {
+      const updated = await request('/auth/me', 'PATCH', values);
+      localStorage.setItem('segue_user', JSON.stringify(updated));
+      setUser(updated);
+      setProfileOpen(false);
+    } catch (error) { setMessage(error.message); }
   }
 
   async function deleteItem(path, label) {
@@ -209,15 +235,16 @@ export default function App() {
           {view === 'overview' && <Overview data={data} onNavigate={setView} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
           {view === 'routes' && <RoutesPage routes={data.routes} users={data.users} onCreate={() => setDialog({ kind: 'route' })} onEdit={(item) => setDialog({ kind: 'route', item })} onDelete={(item) => deleteItem(`/routes/${item.id}`, 'esta rota')} />}
           {view === 'drivers' && <UsersPage users={data.users.filter((item) => item.tipo === 'motorista')} driverMode onCreate={() => setDialog({ kind: 'user', role: 'motorista' })} onEdit={(item) => setDialog({ kind: 'user', item })} onDelete={(item) => deleteItem(`/users/${item.id}`, 'este motorista')} />}
-          {view === 'access' && <UsersPage users={data.users} onCreate={() => setDialog({ kind: 'user' })} onEdit={(item) => setDialog({ kind: 'user', item })} onDelete={(item) => deleteItem(`/users/${item.id}`, 'este acesso')} />}
+          {view === 'access' && <UsersPage users={data.users.filter((item) => item.tipo !== 'motorista')} onCreate={() => setDialog({ kind: 'user', role: 'usuario' })} onEdit={(item) => setDialog({ kind: 'user', item })} onDelete={(item) => deleteItem(`/users/${item.id}`, 'este acesso')} />}
           {view === 'requests' && <RequestsPage items={data.requests} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
           {view === 'notices' && <NoticesPage items={data.notices} onCreate={() => setDialog({ kind: 'notice' })} />}
+          {view === 'support' && <SupportPage items={data.support} onReply={async (usuarioId, mensagem) => { try { await request('/support/messages', 'POST', { usuario_id: usuarioId, mensagem }); await loadSupport(); } catch (error) { setMessage(error.message); } }} />}
           {view === 'tracking' && <TrackingPage items={locations} onRefresh={loadLocations} />}
         </section>
       </main>
 
       {dialog && <EditorDialog dialog={dialog} users={data.users} onClose={() => setDialog(null)} onSubmit={saveDialog} />}
-      {profileOpen && <ProfileDialog user={user} onClose={() => setProfileOpen(false)} onLogout={logout} />}
+      {profileOpen && <ProfileDialog user={user} onClose={() => setProfileOpen(false)} onLogout={logout} onSubmit={saveProfile} />}
     </div>
   );
 }
@@ -270,17 +297,36 @@ function RoutesPage({ routes, users, onCreate, onEdit, onDelete }) {
 }
 
 function UsersPage({ users, driverMode = false, onCreate, onEdit, onDelete }) {
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const digits = term.replace(/\D/g, '');
+  const filtered = users.filter((item) => item.nome.toLowerCase().includes(term) || item.email.toLowerCase().includes(term) || (digits.length > 0 && (item.cpf || '').replace(/\D/g, '').includes(digits)));
   return <>
-    <div className="section-head"><h2>{driverMode ? 'Equipe de coleta' : 'Contas e permissões'}</h2><ActionButton kind="primary" onClick={onCreate}>{driverMode ? '+ Cadastrar motorista' : '+ Novo acesso'}</ActionButton></div>
-    <DataTable columns={['Nome', ...(driverMode ? ['E-mail / CPF', 'Veículo'] : ['Perfil', 'E-mail']), 'Situação', 'Ações']}>
-      {users.map((item) => <tr key={item.id}>
-        <td><strong>{item.nome}</strong></td>
-        {driverMode ? <><td>{item.email}</td><td>{item.caminhao || '—'}</td></> : <><td>{item.tipo}</td><td>{item.email}</td></>}
+    <div className="section-head"><h2>{driverMode ? 'Equipe de coleta' : 'Contas e permissoes'}</h2><ActionButton kind="primary" onClick={onCreate}>{driverMode ? '+ Cadastrar motorista' : '+ Novo acesso'}</ActionButton></div>
+    <div className="toolbar"><input className="field" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nome ou CPF" aria-label="Buscar por nome ou CPF" /></div>
+    <DataTable columns={['Nome', 'CPF', ...(driverMode ? ['E-mail', 'Veiculo'] : ['Perfil', 'E-mail']), 'Status', 'Acoes']}>
+      {filtered.map((item) => <tr key={item.id}>
+        <td><strong>{item.nome}</strong></td><td>{item.cpf || '-'}</td>
+        {driverMode ? <><td>{item.email}</td><td>{item.caminhao || '-'}</td></> : <><td>{item.tipo}</td><td>{item.email}</td></>}
         <td><span className={`badge ${item.ativo ? '' : 'off'}`}>{item.ativo ? 'Ativo' : 'Desativado'}</span></td>
         <td><div className="row-actions"><button onClick={() => onEdit(item)}>Editar</button><button onClick={() => onDelete(item)}>Excluir</button></div></td>
       </tr>)}
     </DataTable>
   </>;
+}
+
+function SupportPage({ items, onReply }) {
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.thread_user_id)) groups.set(item.thread_user_id, { user: item, messages: [] });
+    groups.get(item.thread_user_id).messages.push(item);
+  }
+  if (!groups.size) return <div className="panel empty">Nenhuma mensagem de suporte recebida.</div>;
+  return <div className="support-inbox">{[...groups.entries()].map(([usuarioId, group]) => <article className="panel" key={usuarioId}>
+    <div className="section-head"><div><h2>{group.user.thread_name}</h2><p className="muted">{group.user.thread_email}  CPF {group.user.thread_cpf}</p></div><span className="badge">{group.messages.length} mensagens</span></div>
+    <div className="support-messages">{group.messages.map((message) => <div className={`support-message ${message.sender_role === 'adm' ? 'from-admin' : ''}`} key={message.id}><strong>{message.sender_role === 'adm' ? 'Administracao' : message.sender_name}</strong><p>{message.body}</p><small>{formatLocationTime(message.created_at)}</small></div>)}</div>
+    <form className="support-reply" onSubmit={(event) => { event.preventDefault(); const input = event.currentTarget.elements.mensagem; const text = input.value.trim(); if (text) onReply(Number(usuarioId), text).then(() => { input.value = ''; }); }}><input name="mensagem" placeholder="Responder a esta conversa" required /><button className="primary">Enviar resposta</button></form>
+  </article>)}</div>;
 }
 
 function RequestCards({ items, onAnswer }) {
@@ -304,31 +350,34 @@ function NoticesPage({ items, onCreate }) {
 }
 
 function TrackingPage({ items, onRefresh }) {
-  const lastPoint = items[0] ? [Number(items[0].latitude), Number(items[0].longitude)] : [-8.8828, -36.4967];
+  const first = items[0];
+  const firstRoutePoint = first?.route_geometry?.[0];
+  const lastPoint = first?.latitude != null && first?.longitude != null ? [Number(first.latitude), Number(first.longitude)] : firstRoutePoint ? [Number(firstRoutePoint[0]), Number(firstRoutePoint[1])] : [-8.8828, -36.4967];
   return <>
     <div className="section-head"><div><h2>Coletas em andamento</h2><p className="muted live-caption">Posição GPS atualizada automaticamente a cada 5 segundos.</p></div><ActionButton onClick={onRefresh}>Atualizar agora</ActionButton></div>
     {items.length ? <>
-      <div className="map-legend"><span className="live-dot" /> Posição atual do motorista <span className="green-line" /> Trajeto registrado pelo GPS</div>
+      <div className="map-legend"><span className="live-dot" /> Posicao GPS atual <span className="green-line" /> Rota planejada <span className="gps-line" /> Trecho percorrido</div>
       <div className="tracking-map-wrap">
         <MapContainer center={lastPoint} zoom={15} scrollWheelZoom className="tracking-map">
           <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
           <FollowLivePosition items={items} />
           {items.map((item) => {
-            const current = [Number(item.latitude), Number(item.longitude)];
+            const current = item.latitude == null || item.longitude == null ? null : [Number(item.latitude), Number(item.longitude)];
+            const planned = (item.route_geometry || []).map((point) => [Number(point[0]), Number(point[1])]).filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
             const path = (item.history || []).map((point) => [Number(point.latitude), Number(point.longitude)]);
-            const last = path[path.length - 1];
-            if (!last || last[0] !== current[0] || last[1] !== current[1]) path.push(current);
+            if (current && (!path.length || path[path.length - 1][0] !== current[0] || path[path.length - 1][1] !== current[1])) path.push(current);
             return <Fragment key={item.run_id}>
-              {path.length > 1 && <Polyline positions={path} pathOptions={{ color: '#13a45e', weight: 6, opacity: 0.9 }} />}
-              <Marker position={current} icon={truckIcon}>
+              {planned.length > 1 && <Polyline positions={planned} pathOptions={{ color: '#13a45e', weight: 6, opacity: 0.9 }} />}
+              {path.length > 1 && <Polyline positions={path} pathOptions={{ color: '#2874d0', weight: 4, opacity: 0.85 }} />}
+              {current && <Marker position={current} icon={truckIcon}>
                 <Popup><strong>{item.driver_name}</strong><br />{item.route_name}<br />GPS: {current[0].toFixed(6)}, {current[1].toFixed(6)}<br />Atualizado: {formatLocationTime(item.recorded_at)}</Popup>
-              </Marker>
+              </Marker>}
             </Fragment>;
           })}
         </MapContainer>
       </div>
       <div className="live-cards">{items.map((item) => <article className="panel location" key={item.run_id}>
-        <div><h3>{item.driver_name} · {item.route_name}</h3><p>Latitude {Number(item.latitude).toFixed(6)} · Longitude {Number(item.longitude).toFixed(6)}</p><p>Último sinal: {formatLocationTime(item.recorded_at)} · {item.history?.length || 1} pontos no trajeto</p></div>
+        <div><h3>{item.driver_name} · {item.route_name}</h3><p>{item.latitude == null ? "Aguardando o primeiro sinal GPS" : `Latitude ${Number(item.latitude).toFixed(6)} / Longitude ${Number(item.longitude).toFixed(6)}`}</p><p>{item.latitude == null ? "A rota planejada aparece no mapa." : `?ltimo sinal: ${formatLocationTime(item.recorded_at)} ? ${item.history?.length || 1} pontos percorridos`}</p></div>
         <span className="badge live-badge">Em andamento</span>
       </article>)}</div>
     </> : <div className="panel empty">Nenhum motorista está compartilhando localização. O mapa mostrará o motorista assim que o app enviar o primeiro ponto GPS.</div>}
@@ -346,8 +395,9 @@ function FollowLivePosition({ items }) {
   const map = useMap();
   useEffect(() => {
     const trackPoints = items.flatMap((item) => [
+      ...(item.route_geometry || []).map((point) => [Number(point[0]), Number(point[1])]),
       ...(item.history || []).map((point) => [Number(point.latitude), Number(point.longitude)]),
-      [Number(item.latitude), Number(item.longitude)],
+      ...(item.latitude == null ? [] : [[Number(item.latitude), Number(item.longitude)]]),
     ]).filter(([latitude, longitude]) => Number.isFinite(latitude) && Number.isFinite(longitude));
     if (trackPoints.length === 1) map.setView(trackPoints[0], 16, { animate: true });
     else if (trackPoints.length > 1) map.fitBounds(trackPoints, { padding: [44, 44], maxZoom: 16 });
@@ -381,11 +431,13 @@ function EditorDialog({ dialog, users, onClose, onSubmit }) {
         </div>}
         {dialog.kind === 'user' && <div className="form-grid">
           <Field className="wide" label="Nome" name="nome" defaultValue={item?.nome} required />
-          <Field label="E-mail ou CPF" name="email" defaultValue={item?.email} required />
+          <Field label="E-mail" name="email" type="email" defaultValue={item?.email} required />
+          <Field label="CPF" name="cpf" inputMode="numeric" defaultValue={item?.cpf} required />
           <Field label="Telefone" name="telefone" defaultValue={item?.telefone} />
-          <Field label="Veículo" name="caminhao" defaultValue={item?.caminhao} />
-          <Field className="wide" label={item ? 'Nova senha (opcional)' : 'Senha (mínimo 8 caracteres)'} name="senha" type="password" required={!item} minLength={8} />
-          <label>Perfil<select name="tipo" defaultValue={item?.tipo || dialog.role || 'motorista'}><option value="usuario">Cidadão</option><option value="motorista">Motorista</option><option value="adm">Administrador</option></select></label>
+          <Field className="wide" label="Endereco" name="endereco" defaultValue={item?.endereco} />
+          {(dialog.role === 'motorista' || item?.tipo === 'motorista') && <Field label="Veiculo" name="caminhao" defaultValue={item?.caminhao} />}
+          <Field className="wide" label={item ? 'Nova senha (opcional)' : 'Senha (minimo 8 caracteres)'} name="senha" type="password" required={!item} minLength={8} />
+          <label>Perfil<select name="tipo" defaultValue={item?.tipo || dialog.role || 'usuario'}><option value="usuario">Cidadao</option>{(dialog.role === 'motorista' || item?.tipo === 'motorista') && <option value="motorista">Motorista</option>}<option value="adm">Administrador</option></select></label>
           {item && <label>Acesso ativo<select name="ativo" defaultValue={String(item.ativo)}><option value="true">Ativo</option><option value="false">Desativado</option></select></label>}
         </div>}
         {dialog.kind === 'request' && <div className="form-grid">
@@ -408,12 +460,22 @@ function Field({ label, name, className = '', ...props }) {
   return <label className={className}>{label}<input name={name} {...props} /></label>;
 }
 
-function ProfileDialog({ user, onClose, onLogout }) {
+function ProfileDialog({ user, onClose, onLogout, onSubmit }) {
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="editor-dialog profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title">
-      <div className="dialog-head"><h2 id="profile-title">Meu perfil</h2><button className="icon-button" onClick={onClose} aria-label="Fechar">×</button></div>
-      <p><strong>{user.nome}</strong></p><p className="muted">{user.email}</p>
-      <div className="dialog-actions"><button className="danger" onClick={onLogout}>Sair da conta</button></div>
+      <div className="dialog-head"><h2 id="profile-title">Meu perfil</h2><button className="icon-button" onClick={onClose} aria-label="Fechar">x</button></div>
+      <form onSubmit={onSubmit}>
+        <div className="form-grid">
+          <Field className="wide" label="Nome" name="nome" defaultValue={user.nome} required />
+          <Field label="E-mail" name="email" type="email" defaultValue={user.email} required />
+          <Field label="CPF" name="cpf" defaultValue={user.cpf} />
+          <Field label="Telefone" name="telefone" defaultValue={user.telefone} />
+          <Field label="Endereco" name="endereco" defaultValue={user.endereco} />
+          {user.tipo === 'motorista' && <Field className="wide" label="Veiculo" name="caminhao" defaultValue={user.caminhao} />}
+          <Field className="wide" label="Alterar senha (opcional)" name="senha" type="password" minLength={8} />
+        </div>
+        <div className="dialog-actions"><button type="button" className="danger" onClick={onLogout}>Sair da conta</button><button type="button" className="secondary" onClick={onClose}>Fechar</button><button className="primary">Salvar perfil</button></div>
+      </form>
     </section>
   </div>;
 }
