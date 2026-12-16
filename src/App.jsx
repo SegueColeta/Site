@@ -53,7 +53,7 @@ function DataTable({ columns, children }) {
 }
 
 function specialRequestImageSource(value) {
-  if (!value) return null;
+  if (!value || String(value).startsWith('blob:')) return null;
   const text = String(value).trim();
   if (/^data:image\//i.test(text)) return text;
   const base64 = (text.includes(',') ? text.slice(text.indexOf(',') + 1) : text).replace(/\s/g, '');
@@ -65,6 +65,32 @@ function specialRequestImageSource(value) {
     else if (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') mime = 'image/webp';
   } catch { /* JPEG is the common phone photo format. */ }
   return `data:${mime};base64,${base64}`;
+}
+
+function RequestPhoto({ item, apiUrl, token }) {
+  const [source, setSource] = useState(() => specialRequestImageSource(item.image_data));
+  useEffect(() => {
+    if (!item.image_data?.startsWith('blob:')) return undefined;
+    let objectUrl;
+    let cancelled = false;
+    fetch(`${apiUrl.replace(/\/$/, '')}/special-collections/${item.id}/image`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((response) => {
+      if (!response.ok) throw new Error('Image load failed');
+      return response.blob();
+    }).then((blob) => {
+      if (!cancelled) {
+        objectUrl = URL.createObjectURL(blob);
+        setSource(objectUrl);
+      }
+    }).catch(() => setSource(null));
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [apiUrl, item.id, item.image_data, token]);
+  if (!source) return item.image_data ? <div className="muted">Carregando foto...</div> : null;
+  return <a className="request-photo-link" href={source} target="_blank" rel="noreferrer"><img className="request-photo" src={source} alt="Foto anexada pelo solicitante" /></a>;
 }
 
 const defaultApiUrl = import.meta.env.VITE_API_BASE_URL || 'https://api-indol-five-31.vercel.app';
@@ -290,18 +316,18 @@ export default function App() {
         {message && <div id="message" role="status">{message}</div>}
         {loading && <div className="loading">Atualizando dados…</div>}
         <section>
-          {view === 'overview' && <Overview data={data} onNavigate={setView} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
+          {view === 'overview' && <Overview data={data} apiUrl={apiUrl} token={token} onNavigate={setView} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
           {view === 'routes' && <RoutesPage routes={data.routes} users={data.users} onCreate={() => setDialog({ kind: 'route' })} onEdit={(item) => setDialog({ kind: 'route', item })} onDelete={(item) => deleteItem(`/routes/${item.id}`, 'esta rota')} />}
           {view === 'drivers' && <UsersPage users={data.users.filter((item) => item.tipo === 'motorista')} driverMode onCreate={() => setDialog({ kind: 'user', role: 'motorista' })} onEdit={(item) => setDialog({ kind: 'user', item })} onDelete={(item) => deleteItem(`/users/${item.id}`, 'este motorista')} />}
           {view === 'access' && <UsersPage users={data.users.filter((item) => item.tipo !== 'motorista')} onCreate={() => setDialog({ kind: 'user', role: 'usuario' })} onEdit={(item) => setDialog({ kind: 'user', item })} onDelete={(item) => deleteItem(`/users/${item.id}`, 'este acesso')} />}
-          {view === 'requests' && <RequestsPage items={data.requests} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
+          {view === 'requests' && <RequestsPage items={data.requests} apiUrl={apiUrl} token={token} onAnswer={(item) => setDialog({ kind: 'request', item })} />}
           {view === 'notices' && <NoticesPage items={data.notices} onCreate={() => setDialog({ kind: 'notice' })} />}
           {view === 'support' && <SupportPage items={data.support} onReply={async (usuarioId, mensagem) => { try { await request('/support/messages', 'POST', { usuario_id: usuarioId, mensagem }); await loadSupport(); } catch (error) { setMessage(error.message); } }} />}
           {view === 'tracking' && <TrackingPage items={locations} onRefresh={loadLocations} />}
         </section>
       </main>
 
-      {dialog && <EditorDialog dialog={dialog} users={data.users} onClose={() => setDialog(null)} onSubmit={saveDialog} />}
+      {dialog && <EditorDialog dialog={dialog} users={data.users} apiUrl={apiUrl} token={token} onClose={() => setDialog(null)} onSubmit={saveDialog} />}
       {profileOpen && <ProfileDialog user={user} onClose={() => setProfileOpen(false)} onLogout={logout} onSubmit={saveProfile} />}
     </div>
   );
@@ -324,7 +350,7 @@ function LoginScreen({ apiUrl, onSubmit, error }) {
   );
 }
 
-function Overview({ data, onNavigate, onAnswer }) {
+function Overview({ data, apiUrl, token, onNavigate, onAnswer }) {
   const openRequests = data.requests.filter((item) => !['concluida', 'cancelada'].includes(item.status)).length;
   const stats = [
     ['Rotas cadastradas', data.routes.length],
@@ -335,7 +361,7 @@ function Overview({ data, onNavigate, onAnswer }) {
   return <>
     <div className="grid">{stats.map(([label, value]) => <article className="card" key={label}><div className="stat-label">{label}</div><div className="stat-value">{value}</div></article>)}</div>
     <div className="section-head"><h2>Solicitações recentes</h2><ActionButton onClick={() => onNavigate('requests')}>Ver solicitações</ActionButton></div>
-    <RequestCards items={data.requests.slice(0, 4)} onAnswer={onAnswer} />
+    <RequestCards items={data.requests.slice(0, 4)} apiUrl={apiUrl} token={token} onAnswer={onAnswer} />
   </>;
 }
 
@@ -386,18 +412,18 @@ function SupportPage({ items, onReply }) {
   </article>)}</div>;
 }
 
-function RequestCards({ items, onAnswer }) {
+function RequestCards({ items, apiUrl, token, onAnswer }) {
   if (!items.length) return <div className="panel empty">Nenhuma solicitação recebida.</div>;
   return <div className="map-list">{items.map((item) => <article className="panel" key={item.id}>
     <div className="section-head card-heading"><h2>{item.description || 'Coleta especial'}</h2><span className="badge">{item.status}</span></div>
     <p className="muted">{item.citizen_name} · {item.phone} · {item.address}</p><p>{item.response || 'Sem resposta registrada'}</p>
-    {item.image_data && <a className="request-photo-link" href={specialRequestImageSource(item.image_data)} target="_blank" rel="noreferrer"><img className="request-photo" src={specialRequestImageSource(item.image_data)} alt="Foto anexada pelo solicitante" /></a>}
+    <RequestPhoto item={item} apiUrl={apiUrl} token={token} />
     {onAnswer && <ActionButton onClick={() => onAnswer(item)}>Atualizar solicitação</ActionButton>}
   </article>)}</div>;
 }
 
-function RequestsPage({ items, onAnswer }) {
-  return <><div className="section-head"><h2>Atendimento ao cidadão</h2></div><RequestCards items={items} onAnswer={onAnswer} /></>;
+function RequestsPage({ items, apiUrl, token, onAnswer }) {
+  return <><div className="section-head"><h2>Atendimento ao cidadão</h2></div><RequestCards items={items} apiUrl={apiUrl} token={token} onAnswer={onAnswer} /></>;
 }
 
 function NoticesPage({ items, onCreate }) {
@@ -471,7 +497,7 @@ function formatLocationTime(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString('pt-BR');
 }
 
-function EditorDialog({ dialog, users, onClose, onSubmit }) {
+function EditorDialog({ dialog, users, apiUrl, token, onClose, onSubmit }) {
   const item = dialog.item;
   const drivers = users.filter((person) => person.tipo === 'motorista' && person.ativo);
   const title = dialog.kind === 'route' ? (item ? 'Editar rota' : 'Nova rota')
@@ -504,7 +530,7 @@ function EditorDialog({ dialog, users, onClose, onSubmit }) {
         </div>}
         {dialog.kind === 'request' && <div className="form-grid">
           <p className="muted wide">Solicitante: {item.citizen_name} · {item.address}</p>
-          {item.image_data && <div className="wide request-photo-detail"><strong>Foto anexada pelo solicitante</strong><a className="request-photo-link" href={specialRequestImageSource(item.image_data)} target="_blank" rel="noreferrer"><img className="request-photo" src={specialRequestImageSource(item.image_data)} alt="Foto anexada pelo solicitante" /></a></div>}
+          {item.image_data && <div className="wide request-photo-detail"><strong>Foto anexada pelo solicitante</strong><RequestPhoto item={item} apiUrl={apiUrl} token={token} /></div>}
           <label>Situação<select name="status" defaultValue={item.status}><option value="recebida">Recebida</option><option value="em_analise">Em análise</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option></select></label>
           <Field label="Agendamento" name="agendada_para" defaultValue={item.scheduled_for} />
           <label className="wide">Resposta ao cidadão<textarea name="resposta" defaultValue={item.response || ''} /></label>
