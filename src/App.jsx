@@ -67,10 +67,12 @@ export default function App() {
     if (!token || view !== 'tracking') return;
     try {
       const active = await request('/locations/active');
-      const withTracks = await Promise.all(active.map(async (run) => ({
-        ...run,
-        history: run.run_id ? await request(`/locations/history/${run.run_id}`) : [],
-      })));
+      const withTracks = await Promise.all(active.map(async (run) => {
+        const matched = run.run_id
+          ? await request(`/locations/matched/${run.run_id}`)
+          : { history: [], geometry: [] };
+        return { ...run, history: matched.history || [], track_geometry: matched.geometry || [] };
+      }));
       setLocations(withTracks);
     }
     catch (error) { setMessage(error.message); }
@@ -98,7 +100,7 @@ export default function App() {
   async function handleLogin(event) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const baseUrl = String(fields.get('api')).trim().replace(/\/$/, '');
+    const baseUrl = apiUrl.trim().replace(/\/$/, '');
     setLoginError('');
     try {
       const result = await apiRequest(baseUrl, null, '/auth/login', 'POST', {
@@ -258,7 +260,6 @@ function LoginScreen({ apiUrl, onSubmit, error }) {
         <form onSubmit={onSubmit}>
           <label>E-mail<input name="email" type="email" autoComplete="username" required /></label>
           <label>Senha<input name="senha" type="password" autoComplete="current-password" required /></label>
-          <label className="api-label">Endereço da API<input name="api" type="url" defaultValue={apiUrl} placeholder="http://127.0.0.1:8000" required /></label>
           <button className="primary">Entrar no painel</button>
           <p className="error" role="alert">{error}</p>
         </form>
@@ -364,7 +365,8 @@ function TrackingPage({ items, onRefresh }) {
           {items.map((item) => {
             const current = item.latitude == null || item.longitude == null ? null : [Number(item.latitude), Number(item.longitude)];
             const planned = (item.route_geometry || []).map((point) => [Number(point[0]), Number(point[1])]).filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
-            const path = (item.history || []).map((point) => [Number(point.latitude), Number(point.longitude)]);
+            const path = (item.track_geometry?.length > 1 ? item.track_geometry : (item.history || []).map((point) => [point.latitude, point.longitude]))
+              .map((point) => [Number(point[0]), Number(point[1])]).filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
             if (current && (!path.length || path[path.length - 1][0] !== current[0] || path[path.length - 1][1] !== current[1])) path.push(current);
             return <Fragment key={item.run_id}>
               {planned.length > 1 && <Polyline positions={planned} pathOptions={{ color: '#13a45e', weight: 6, opacity: 0.9 }} />}
@@ -396,7 +398,8 @@ function FollowLivePosition({ items }) {
   useEffect(() => {
     const trackPoints = items.flatMap((item) => [
       ...(item.route_geometry || []).map((point) => [Number(point[0]), Number(point[1])]),
-      ...(item.history || []).map((point) => [Number(point.latitude), Number(point.longitude)]),
+      ...(item.track_geometry?.length > 1 ? item.track_geometry : (item.history || []).map((point) => [point.latitude, point.longitude]))
+        .map((point) => [Number(point[0]), Number(point[1])]),
       ...(item.latitude == null ? [] : [[Number(item.latitude), Number(item.longitude)]]),
     ]).filter(([latitude, longitude]) => Number.isFinite(latitude) && Number.isFinite(longitude));
     if (trackPoints.length === 1) map.setView(trackPoints[0], 16, { animate: true });
